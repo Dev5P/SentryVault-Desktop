@@ -1,88 +1,117 @@
 import customtkinter as ctk
-from ml_engine import PasswordStrengthAI, PasswordSuggester
-import threading
+from tkinter import messagebox
+
+from crypto import DecryptionError
+from services import AuthError, ValidationError
+
+STRENGTH_COLORS = {"Weak": "red", "Moderate": "orange", "Strong": "green"}
+
 
 class AddPasswordDialog(ctk.CTkToplevel):
-    def __init__(self, parent, on_save):
+    def __init__(self, parent, ai, suggester, on_save):
         super().__init__(parent)
+        self.ai = ai
+        self.suggester = suggester
         self.on_save = on_save
         self.title("Add Password")
         self.geometry("400x550")
-        
-        # ML Engine (Lazy Init or shared? Better shared, but init here for simplicity if lightweight)
-        # Ideally, main app should pass this in. For now, init weak ref or singleton pattern.
-        # We'll just instantiate. It handles its own training check.
-        self.ai = PasswordStrengthAI()
-        self.suggester = PasswordSuggester(self.ai)
-        
-        self.grid_columnconfigure(0, weight=1)
-        
+
         self.app_entry = ctk.CTkEntry(self, placeholder_text="Application (e.g. Facebook)")
         self.app_entry.pack(pady=(20, 10), padx=20, fill="x")
-        
+
         self.user_entry = ctk.CTkEntry(self, placeholder_text="Username")
         self.user_entry.pack(pady=10, padx=20, fill="x")
-        
-        # Password Row
-        self.pwd_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.pwd_frame.pack(pady=10, padx=20, fill="x")
-        
-        self.pwd_entry = ctk.CTkEntry(self.pwd_frame, placeholder_text="Password")
+
+        # Password row: entry + Suggest button
+        pwd_frame = ctk.CTkFrame(self, fg_color="transparent")
+        pwd_frame.pack(pady=10, padx=20, fill="x")
+
+        self.pwd_entry = ctk.CTkEntry(pwd_frame, placeholder_text="Password")
         self.pwd_entry.pack(side="left", fill="x", expand=True, padx=(0, 5))
         self.pwd_entry.bind("<KeyRelease>", self.check_strength)
-        
-        self.btn_suggest = ctk.CTkButton(self.pwd_frame, text="Suggest", width=80, command=self.suggest)
-        self.btn_suggest.pack(side="right")
-        
-        # Strength Meter
+
+        ctk.CTkButton(pwd_frame, text="Suggest", width=80, command=self.suggest).pack(side="right")
+
+        # Strength meter
         self.strength_bar = ctk.CTkProgressBar(self)
         self.strength_bar.pack(pady=5, padx=20, fill="x")
         self.strength_bar.set(0)
-        
+
         self.strength_lbl = ctk.CTkLabel(self, text="Strength: Unknown")
         self.strength_lbl.pack(pady=(0, 10))
-        
-        self.notes_entry = ctk.CTkTextbox(self, height=100)
-        self.notes_entry.pack(pady=10, padx=20, fill="x")
-        self.notes_entry.insert("0.0", "Notes...")
 
-        self.btn_save = ctk.CTkButton(self, text="Save Password", command=self.save)
-        self.btn_save.pack(pady=20, padx=20, fill="x")
+        ctk.CTkLabel(self, text="Notes (optional, stored encrypted)", text_color="gray").pack()
+        self.notes_entry = ctk.CTkTextbox(self, height=100)
+        self.notes_entry.pack(pady=(0, 10), padx=20, fill="x")
+
+        ctk.CTkButton(self, text="Save Password", command=self.save).pack(pady=20, padx=20, fill="x")
 
     def check_strength(self, event=None):
-        pwd = self.pwd_entry.get()
-        score = self.ai.predict(pwd)
+        score = self.ai.predict(self.pwd_entry.get())
+        label = self.ai.describe(score)
+        color = STRENGTH_COLORS[label]
         self.strength_bar.set(score)
-        
-        if score < 0.4:
-            self.strength_bar.configure(progress_color="red")
-            self.strength_lbl.configure(text="Strength: Weak", text_color="red")
-        elif score < 0.7:
-            self.strength_bar.configure(progress_color="orange")
-            self.strength_lbl.configure(text="Strength: Moderate", text_color="orange")
-        else:
-            self.strength_bar.configure(progress_color="green")
-            self.strength_lbl.configure(text="Strength: Strong", text_color="green")
+        self.strength_bar.configure(progress_color=color)
+        self.strength_lbl.configure(text=f"Strength: {label}", text_color=color)
 
     def suggest(self):
-        app = self.app_entry.get()
-        user = self.user_entry.get()
-        if not app: app = "App"
-        
-        suggestions = self.suggester.suggest(app, user)
+        suggestions = self.suggester.suggest(self.app_entry.get())
         if suggestions:
-            self.pwd_entry.delete(0, 'end')
+            self.pwd_entry.delete(0, "end")
             self.pwd_entry.insert(0, suggestions[0])
             self.check_strength()
 
     def save(self):
-        app = self.app_entry.get()
-        user = self.user_entry.get()
-        pwd = self.pwd_entry.get()
         notes = self.notes_entry.get("0.0", "end").strip()
-        
-        if not app or not pwd:
+        try:
+            self.on_save(self.app_entry.get(), self.user_entry.get(), self.pwd_entry.get(), notes)
+        except ValidationError as error:
+            messagebox.showerror("Error", str(error), parent=self)
             return
-            
-        self.on_save(app, user, pwd, notes)
         self.destroy()
+
+
+class ChangeMasterPasswordDialog(ctk.CTkToplevel):
+    """Asks for the current and the new master password, then re-encrypts the whole vault."""
+
+    def __init__(self, parent, auth_service, username, on_done):
+        super().__init__(parent)
+        self.auth_service = auth_service
+        self.username = username
+        self.on_done = on_done
+        self.title("Change Master Password")
+        self.geometry("380x360")
+
+        self.current = ctk.CTkEntry(self, placeholder_text="Current master password", show="*")
+        self.current.pack(pady=(25, 10), padx=20, fill="x")
+
+        self.new = ctk.CTkEntry(self, placeholder_text="New master password", show="*")
+        self.new.pack(pady=10, padx=20, fill="x")
+
+        self.confirm = ctk.CTkEntry(self, placeholder_text="Repeat the new master password", show="*")
+        self.confirm.pack(pady=10, padx=20, fill="x")
+
+        hint = f"At least {auth_service.MIN_MASTER_LENGTH} characters. All your saved passwords\nare re-encrypted. You will be logged out afterwards."
+        ctk.CTkLabel(self, text=hint, text_color="gray").pack(pady=10)
+
+        ctk.CTkButton(self, text="Change Password", command=self.change).pack(pady=15, padx=20, fill="x")
+
+    def change(self):
+        if self.new.get() != self.confirm.get():
+            messagebox.showerror("Error", "The two new passwords do not match.", parent=self)
+            return
+        try:
+            self.auth_service.change_master_password(self.username, self.current.get(), self.new.get())
+        except (ValidationError, AuthError) as error:
+            messagebox.showerror("Error", str(error), parent=self)
+            return
+        except DecryptionError:
+            messagebox.showerror(
+                "Error",
+                "Some saved entries could not be read, so nothing was changed.",
+                parent=self,
+            )
+            return
+        messagebox.showinfo("Done", "Master password changed. Please log in again.", parent=self)
+        self.destroy()
+        self.on_done()

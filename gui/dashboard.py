@@ -1,94 +1,93 @@
 import customtkinter as ctk
-from models import Session, PasswordEntry
-from utils import encrypt_password, decrypt_password
-from gui.popups import AddPasswordDialog
-from tkinter import messagebox
 import pyperclip
+from tkinter import messagebox
+
+from crypto import DecryptionError
+from gui.popups import AddPasswordDialog, ChangeMasterPasswordDialog
+
 
 class DashboardFrame(ctk.CTkFrame):
-    def __init__(self, master, current_user, on_logout, **kwargs):
+    CLIPBOARD_CLEAR_MS = 15000  # a copied password is wiped from the clipboard after 15 seconds
+
+    def __init__(self, master, auth_service, vault, ai, suggester, on_logout, **kwargs):
         super().__init__(master, **kwargs)
-        self.current_user = current_user
+        self.auth_service = auth_service
+        self.vault = vault
+        self.ai = ai
+        self.suggester = suggester
         self.on_logout = on_logout
-        self.session = Session()
-        
+
         # Header
-        self.header = ctk.CTkFrame(self, height=60)
-        self.header.pack(fill="x", padx=10, pady=10)
-        
-        self.title_lbl = ctk.CTkLabel(self.header, text=f"Welcome, {current_user.username}", font=("Roboto Medium", 20))
-        self.title_lbl.pack(side="left", padx=20)
-        
-        self.btn_logout = ctk.CTkButton(self.header, text="Logout", width=100, command=on_logout, fg_color="gray")
-        self.btn_logout.pack(side="right", padx=20)
-        
-        self.btn_add = ctk.CTkButton(self.header, text="+ Add Password", command=self.open_add_dialog)
-        self.btn_add.pack(side="right", padx=20)
+        header = ctk.CTkFrame(self, height=60)
+        header.pack(fill="x", padx=10, pady=10)
+        ctk.CTkLabel(header, text=f"Welcome, {vault.username}", font=("Roboto Medium", 20)).pack(side="left", padx=20)
+        ctk.CTkButton(header, text="Logout", width=100, command=on_logout, fg_color="gray").pack(side="right", padx=20)
+        ctk.CTkButton(header, text="+ Add Password", command=self.open_add_dialog).pack(side="right", padx=20)
+        ctk.CTkButton(header, text="Change Master Password", width=170, fg_color="transparent", border_width=1,
+                      command=self.open_change_password_dialog).pack(side="right", padx=5)
 
         # Search
         self.search_entry = ctk.CTkEntry(self, placeholder_text="Search vault...")
         self.search_entry.pack(pady=10, padx=20, fill="x")
-        self.search_entry.bind("<KeyRelease>", self.filter_passwords)
+        self.search_entry.bind("<KeyRelease>", lambda event: self.load_passwords())
 
-        # Content Area (Scrollable)
+        # Scrollable list of entries
         self.scroll_frame = ctk.CTkScrollableFrame(self)
         self.scroll_frame.pack(fill="both", expand=True, padx=20, pady=10)
-        
+
         self.load_passwords()
 
-    def load_passwords(self, filter_text=""):
-        # Clear existing
+    def load_passwords(self):
         for widget in self.scroll_frame.winfo_children():
             widget.destroy()
-            
-        passwords = self.session.query(PasswordEntry).filter_by(user_id=self.current_user.id).all()
-        
-        for entry in passwords:
-            if filter_text.lower() in entry.application.lower() or filter_text.lower() in entry.username.lower():
-                self.create_entry_card(entry)
+        for entry in self.vault.list_entries(self.search_entry.get()):
+            self.create_entry_card(entry)
 
     def create_entry_card(self, entry):
         card = ctk.CTkFrame(self.scroll_frame)
         card.pack(fill="x", pady=5)
-        
-        lbl_app = ctk.CTkLabel(card, text=entry.application, font=("Roboto Medium", 16))
-        lbl_app.pack(side="left", padx=10)
-        
-        lbl_user = ctk.CTkLabel(card, text=entry.username, text_color="gray")
-        lbl_user.pack(side="left", padx=10)
-        
-        btn_del = ctk.CTkButton(card, text="Delete", width=60, fg_color="red", command=lambda e=entry: self.delete_entry(e))
-        btn_del.pack(side="right", padx=10, pady=10)
-        
-        btn_copy = ctk.CTkButton(card, text="Copy", width=60, command=lambda e=entry: self.copy_password(e))
-        btn_copy.pack(side="right", padx=5)
 
-    def filter_passwords(self, event):
-        self.load_passwords(self.search_entry.get())
+        ctk.CTkLabel(card, text=entry.application, font=("Roboto Medium", 16)).pack(side="left", padx=10)
+        ctk.CTkLabel(card, text=entry.username, text_color="gray").pack(side="left", padx=10)
+
+        ctk.CTkButton(card, text="Delete", width=60, fg_color="red",
+                      command=lambda: self.delete_entry(entry)).pack(side="right", padx=10, pady=10)
+        ctk.CTkButton(card, text="Copy", width=60,
+                      command=lambda: self.copy_password(entry)).pack(side="right", padx=5)
 
     def open_add_dialog(self):
-        AddPasswordDialog(self, self.save_new_entry)
+        AddPasswordDialog(self, self.ai, self.suggester, self.save_new_entry)
 
-    def save_new_entry(self, app, username, password, notes):
-        encrypted = encrypt_password(password)
-        new_entry = PasswordEntry(
-            user_id=self.current_user.id,
-            application=app,
-            username=username,
-            encrypted_password=encrypted,
-            notes=notes
-        )
-        self.session.add(new_entry)
-        self.session.commit()
+    def open_change_password_dialog(self):
+        # When the change succeeds the dialog logs the user out, so they sign in with the new password.
+        ChangeMasterPasswordDialog(self, self.auth_service, self.vault.username, self.on_logout)
+
+    def save_new_entry(self, application, username, password, notes):
+        # May raise ValidationError; the dialog shows the message and stays open.
+        self.vault.add_entry(application, username, password, notes)
         self.load_passwords()
 
     def delete_entry(self, entry):
-        if messagebox.askyesno("Confirm", "Delete this password?"):
-            self.session.delete(entry)
-            self.session.commit()
+        if messagebox.askyesno("Confirm", f"Delete the password for {entry.application}?"):
+            self.vault.delete_entry(entry.id)
             self.load_passwords()
 
     def copy_password(self, entry):
-        decrypted = decrypt_password(entry.encrypted_password)
-        pyperclip.copy(decrypted)
-        messagebox.showinfo("Copied", "Password copied to clipboard")
+        try:
+            password = self.vault.reveal_password(entry.id)
+        except (DecryptionError, LookupError):
+            messagebox.showerror("Error", "This password could not be decrypted.")
+            return
+
+        pyperclip.copy(password)
+        # Use the main window for the timer so it still fires after a logout.
+        self.winfo_toplevel().after(self.CLIPBOARD_CLEAR_MS, lambda: self.clear_clipboard(password))
+        messagebox.showinfo("Copied", "Password copied. The clipboard will be cleared in 15 seconds.")
+
+    @staticmethod
+    def clear_clipboard(copied_password):
+        try:
+            if pyperclip.paste() == copied_password:  # don't wipe something else the user copied since
+                pyperclip.copy("")
+        except pyperclip.PyperclipException:
+            pass

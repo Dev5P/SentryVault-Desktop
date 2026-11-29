@@ -1,17 +1,35 @@
 import os
 
+from dotenv import load_dotenv
+from sqlalchemy.engine import URL
+
+load_dotenv()
+
+
 class Config:
-    # Database Configuration
-    # Replace the values below with your actual MySQL credentials
-    DB_HOST = 'localhost'
-    DB_USER = 'root'      # Default MySQL user
-    DB_PASS = 'password'  # Replace with your MySQL password
-    DB_NAME = 'password_manager_db'
-    
-    SQLALCHEMY_DATABASE_URI = f"mysql+pymysql://{DB_USER}:{DB_PASS}@{DB_HOST}/{DB_NAME}"
-    
-    # Encryption Key (For demo purposes, storing here. In prod, use environment variable)
-    # This key is used to encrypt/decrypt the stored passwords.
-    # YOU MUST KEEP THIS SAFE. IF LOST, DATA CANNOT BE RECOVERED.
-    # Generate one using: cryptography.fernet.Fernet.generate_key()
-    ENCRYPTION_KEY = b'CHANGE_ME_TO_A_VALID_FERNET_KEY_OR_GENERATE_NEW_ONE' 
+    """Reads settings from environment variables (or a .env file). No secrets live in the code."""
+
+    @classmethod
+    def auto_lock_minutes(cls):
+        # The vault locks itself after this many idle minutes. 0 turns the feature off.
+        try:
+            return max(0.0, float(os.environ.get("AUTO_LOCK_MINUTES", "5")))
+        except ValueError:
+            return 5.0
+
+    @classmethod
+    def database_url(cls):
+        # Set DATABASE_URL to use any database, e.g. sqlite:///vault.db for a quick local test.
+        explicit_url = os.environ.get("DATABASE_URL")
+        if explicit_url:
+            return explicit_url
+
+        # Otherwise build a MySQL URL from the DB_* settings.
+        # URL.create handles special characters in the password for us.
+        return URL.create(
+            "mysql+pymysql",
+            username=os.environ.get("DB_USER", "root"),
+            password=os.environ.get("DB_PASSWORD", ""),
+            host=os.environ.get("DB_HOST", "localhost"),
+            database=os.environ.get("DB_NAME", "password_manager_db"),
+        )

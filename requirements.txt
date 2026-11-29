@@ -3,8 +3,7 @@ pymysql
 cryptography
 scikit-learn
 numpy
-pandas
 customtkinter
-packaging
 werkzeug
 pyperclip
+python-dotenv
